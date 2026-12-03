@@ -1,0 +1,123 @@
+name: Deploy
+
+on:
+  workflow_call:            # called by pipeline.yml
+    inputs:
+      environment: { type: string, required: true }
+      image: { type: string, required: true }
+  workflow_dispatch:        # run by hand for rollbacks
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, production]
+        required: true
+      image:
+        description: Full image reference, e.g. ghcr.io/<owner>/cicd-demo:sha-3f9c2a1
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    # Never run two deploys to the same environment at once; queue them.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      APP_DIR: /opt/cicd-demo/${{ inputs.environment }}
+      IMAGE: ${{ inputs.image }}
+      APP_ENV: ${{ inputs.environment }}
+      HOST_PORT: ${{ vars.HOST_PORT }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Lab adaptation: the "VM" is a container on a laptop, reachable only
+      # through a Cloudflare quick tunnel, so SSH needs cloudflared as a proxy.
+      - name: Install cloudflared
+        run: |
+          curl -fsSL -o /tmp/cloudflared.deb \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i /tmp/cloudflared.deb
+          cloudflared --version
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host target
+            HostName $SSH_HOST
+            User $SSH_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
+
+      - name: Upload compose file
+        run: |
+          ssh target "mkdir -p $APP_DIR"
+          scp deploy/docker-compose.yml "target:$APP_DIR/docker-compose.yml"
+
+      - name: Pull and start the new release
+        id: release
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          # Remember the running release so it can be restored.
+          ssh target "cd $APP_DIR && if [ -f .env ]; then cp .env .env.previous; fi"
+
+          # Write the new release settings.
+          ssh target "cat > $APP_DIR/.env" <<EOF
+          IMAGE=$IMAGE
+          APP_ENV=$APP_ENV
+          APP_VERSION=${IMAGE##*:}
+          HOST_PORT=$HOST_PORT
+          EOF
+
+          # Short-lived registry login; the token expires when this job ends.
+          echo "$GHCR_TOKEN" | ssh target "docker login ghcr.io -u $GH_ACTOR --password-stdin"
+          ssh target "cd $APP_DIR && docker compose pull && docker compose up -d --remove-orphans"
+          ssh target "docker logout ghcr.io"
+
+      - name: Smoke test
+        run: |
+          EXPECTED="${IMAGE##*:}"
+          for i in $(seq 1 15); do
+            if BODY=$(ssh target "curl -fsS http://localhost:$HOST_PORT/api/info"); then
+              echo "$BODY"
+              if echo "$BODY" | grep -q "\"version\":\"$EXPECTED\""; then
+                echo "Release $EXPECTED is live in $APP_ENV"; exit 0
+              fi
+            fi
+            sleep 4
+          done
+          echo "Smoke test failed"
+          ssh target "cd $APP_DIR && docker compose ps && docker compose logs --tail=50"
+          exit 1
+
+      - name: Roll back on failure
+        if: failure() && steps.release.outcome != 'skipped'
+        run: |
+          ssh target "cd $APP_DIR && if [ -f .env.previous ]; then cp .env.previous .env && docker compose up -d && echo 'Rolled back'; else echo 'No previous release to restore'; fi"
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
