@@ -1,3 +1,8 @@
+// Simulated bug: deployed environments now require a setting nobody configured.
+if (process.env.APP_ENV && !process.env.DATABASE_URL) {
+  console.error('FATAL: DATABASE_URL is required');
+  process.exit(1);
+}
 const app = require('./app');
 
 const port = Number(process.env.PORT) || 3000;
