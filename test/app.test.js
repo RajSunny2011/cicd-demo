@@ -21,7 +21,7 @@ test('GET /api/info reports environment and version', async () => {
 test('GET /api/greet/:name greets by name', async () => {
   const res = await request(app).get('/api/greet/Asha');
   assert.equal(res.status, 200);
-  assert.equal(res.body.message, 'Hello, Asha!');
+  assert.equal(res.body.message, 'Hi, Asha!');
 });
 
 test('GET /api/greet/:name rejects names over 50 characters', async () => {
