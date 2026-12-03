@@ -1,0 +1,9 @@
+services:
+  web:
+    image: ${IMAGE:?IMAGE must be set}
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:?HOST_PORT must be set}:3000"
+    environment:
+      APP_ENV: ${APP_ENV}
+      APP_VERSION: ${APP_VERSION}
