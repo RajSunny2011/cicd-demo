@@ -9,6 +9,11 @@ RUN npm ci --omit=dev
 # ---- Stage 2: runtime image ----
 FROM node:26-alpine AS runtime
 ENV NODE_ENV=production
+# Patch OS packages and drop npm/npx: the app never needs a package manager at
+# runtime, and the npm bundled in the base image carries vulnerable modules.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
