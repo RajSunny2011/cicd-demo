@@ -21,7 +21,7 @@ app.get('/api/greet/:name', (req, res) => {
   if (name.length === 0 || name.length > 50) {
     return res.status(400).json({ error: 'name must be 1-50 characters' });
   }
-  return res.json({ message: `Hello, ${name}! Welcome to cicd-demo.` });
+  return res.json({ message: `Goodbye, ${name}!` });
 });
 
 module.exports = app;
